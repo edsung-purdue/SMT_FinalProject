@@ -325,3 +325,17 @@ def nfm_plus_scrubbed(k, m, LA, W, n_scrubs, method="paper"):
     the memory is clean at the start of each one."""
     parts = n_scrubs + 1
     return parts * nfm_plus(k, np.asarray(m, dtype=float) / parts, LA, W, method)
+
+
+def nfm_poisson(k, mean_m, LA, W, hmax=None):
+    """Expected words with exactly k observed bitflips when the number of hits
+    is itself Poisson with mean ``mean_m`` (e.g. upsets in one scrub interval
+    in orbit).  Each word then receives Poisson(mean_m / LA) hits.  Unlike the
+    fixed-m equations it stays correct when mean_m < k (short intervals)."""
+    from scipy.stats import poisson
+    mu = float(mean_m) / LA
+    if hmax is None:
+        hmax = int(max(30, k + 12, np.ceil(mu + 12 * np.sqrt(mu + 1) + 12)))
+    P = _odd_cells_given_hits(W, hmax)
+    h = np.arange(hmax + 1)
+    return float(LA * poisson.pmf(h, mu) @ P[:, k])
