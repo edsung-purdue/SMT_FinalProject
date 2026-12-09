@@ -96,13 +96,16 @@ def ecc_row(mem, orbit, R, code, scrub_h, f):
             "mean days between uncorrectable words": days / uncorr if uncorr > 0 else np.inf}
 
 
-def build(rates):
+def build(rates, scrub_hours=SCRUB_HOURS, interleaved=True):
+    """interleaved=True: multi-cell upsets only reach one word in 3D DRAM (planar f = 0).
+    interleaved=False: no bit interleaving, so a multi-cell upset lands in one word for
+    every memory, planar included (f sweep applied to all)."""
     rows = []
     for mem, r in rates.items():
-        fs = F_MBU if not mem.startswith("Planar") else [0.0]
+        fs = F_MBU if (not interleaved or not mem.startswith("Planar")) else [0.0]
         for orbit in ("LEO", "GEO"):
             for code in (SIMPLE, ADVANCED):
-                for h in SCRUB_HOURS:
+                for h in scrub_hours:
                     for f in fs:
                         rows.append(ecc_row(mem, orbit, r[orbit], code, h, f))
     return pd.DataFrame(rows)
@@ -123,7 +126,7 @@ def check_against_nfm_poisson(rates):
     return pd.DataFrame(out)
 
 
-def plot(df, path, scrub_h=24, f3d=0.10):
+def plot(df, path, scrub_h=24, f3d=0.10, interleaved=True):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -144,16 +147,16 @@ def plot(df, path, scrub_h=24, f3d=0.10):
                         for m in mems]
                 allv += base
                 bars = ax.bar(x + (j - 0.5) * wd, base, wd * 0.9, color="none", edgecolor=colors[ecc],
-                              linewidth=2.2, label=labels[ecc] + " (independent upsets)")
+                              linewidth=2.2, label=labels[ecc] + (" (independent upsets)" if interleaved else " (single-bit upsets only)"))
                 for bb, v in zip(bars, base):
                     ax.text(bb.get_x() + bb.get_width() / 2, v * (1.3 if col else 1.0), f"{v:.2g}",
                             ha="center", va="bottom", fontsize=7.5)
                 if col == 1:
                     mb = [float(o[(o.memory == m) & (o.ECC == ecc) & (o["same-word 2-bit fraction f"] == f3d)][ycol].iloc[0])
-                          if not m.startswith("Planar") else np.nan for m in mems]
+                          if (not interleaved or not m.startswith("Planar")) else np.nan for m in mems]
                     allv += [v for v in mb if v == v]
                     ax.scatter(x + (j - 0.5) * wd, mb, marker="D", s=46, color=colors[ecc], zorder=3,
-                               label=f"{'Simple' if ecc == 'simple' else 'Advanced'}: 3D with {int(f3d*100)}% same-word 2-bit upsets")
+                               label=f"{'Simple' if ecc == 'simple' else 'Advanced'}: {'3D with ' if interleaved else ''}{int(f3d*100)}% same-word 2-bit upsets")
                     for xi, v in zip(x + (j - 0.5) * wd, mb):
                         if v == v:
                             ax.text(xi + 0.03, v * 1.6, f"{v:.1g}", fontsize=7, color=colors[ecc], ha="left")
@@ -167,10 +170,14 @@ def plot(df, path, scrub_h=24, f3d=0.10):
                 ax.set_title(f"{orbit}: ECC success # (corrected words/day)", fontsize=10)
             ax.set_xticks(x, ["Planar DDR4", "3D DRAM\nlow", "3D DRAM\nbaseline", "3D DRAM\nhigh"])
             ax.legend(fontsize=7, loc="upper left")
-    fig.suptitle(f"ECC success, planar vs 3D DRAM: 32 GB in 64-bit words, scrub every {scrub_h} h", fontsize=11)
-    fig.text(0.5, 0.004, "Rates from orbit_upset_rates.xlsx (Petersen R = C x FOM; LEO C = 23 p + 35 HI, GEO C = 350 HI). "
-             "Bars: independent upsets, one bit per word per particle. Diamonds: 3D DRAM with a share of events "
-             "flipping 2 bits of one word.", ha="center", fontsize=7.5, wrap=True)
+    lab = f"{scrub_h} h" if scrub_h >= 2 else f"{int(round(scrub_h * 60))} min"
+    il = "bit-interleaved" if interleaved else "no interleaving"
+    fig.suptitle(f"ECC success, planar vs 3D DRAM: 32 GB in 64-bit words, scrub every {lab}, {il}", fontsize=11)
+    fig.text(0.5, 0.004, "Rates from orbit_upset_rates.xlsx (Petersen R = C x FOM; LEO C = 23 p + 35 HI, GEO C = 350 HI). " +
+             ("Bars: independent upsets, one bit per word per particle. Diamonds: 3D DRAM with a share of events "
+              "flipping 2 bits of one word." if interleaved else
+              "No interleaving. Bars: every particle flips one bit (no multi-cell upsets). Diamonds: a share of particle "
+              "events flips 2 adjacent cells, which land in the same word for planar and 3D alike."), ha="center", fontsize=7.5, wrap=True)
     fig.tight_layout(rect=(0, 0.025, 1, 0.965))
     fig.savefig(path, dpi=130)
     plt.close(fig)
@@ -187,22 +194,45 @@ NOTES = {
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scrub-min", type=float, default=None,
+                    help="single scrub interval in minutes (default: 1 h, 24 h, 7 d, 30 d)")
+    ap.add_argument("--no-interleave", action="store_true")
+    args = ap.parse_args()
+    interleaved = not args.no_interleave
     out = os.path.join(HERE, "..", "results")
     os.makedirs(os.path.join(out, "figures"), exist_ok=True)
     rates = load_rates()
-    df = build(rates)
+    if args.scrub_min is None:
+        hours, plot_h, tag = SCRUB_HOURS, 24, ""
+    else:
+        hours = [args.scrub_min / 60.0]
+        plot_h = hours[0]
+        tag = f"_scrub{args.scrub_min:g}min"
+    if not interleaved:
+        tag += "_nointerleave"
+    df = build(rates, hours, interleaved)
     rates_df = pd.DataFrame([{"memory": m, "source row": MEMORIES[m], "R LEO (upsets/bit/day)": r["LEO"],
                               "R GEO (upsets/bit/day)": r["GEO"]} for m, r in rates.items()])
-    s = df[df["scrub interval (h)"] == 24]
+    s = df[df["scrub interval (h)"] == plot_h]
     summ = s.pivot_table(index=["memory", "same-word 2-bit fraction f"], columns=["orbit", "ECC"],
                          values=["ECC success: corrected words/day", "uncorrectable words/day"])
     summ.columns = [f"{a} | {b} | {c}" for a, b, c in summ.columns]
     summ = summ.reset_index()
     chk = check_against_nfm_poisson(rates)
-    path = os.path.join(out, "orbit_ecc_success.xlsx")
-    write_workbook(path, {"Rates": rates_df, "ECC_success": df, "Summary_24h": summ, "Check_f0": chk}, NOTES,
-                   title="ECC success, planar vs 3D DRAM, LEO and GEO (Petersen orbit rates)")
-    plot(df, os.path.join(out, "figures", "orbit_ecc_success.png"))
+    path = os.path.join(out, f"orbit_ecc_success{tag}.xlsx")
+    sumname = "Summary_24h" if not tag.startswith("_scrub") else f"Summary{tag.split('_')[1].replace('scrub', '_')}"
+    notes = dict(NOTES)
+    notes[sumname] = NOTES["Summary_24h"].replace("24 h", f"{plot_h * 60:g} min" if plot_h < 2 else f"{plot_h:g} h")
+    if not interleaved:
+        notes["ECC_success"] = NOTES["ECC_success"].replace(
+            "Planar uses f = 0 only.", "No interleaving: the f sweep applies to planar as well as 3D.")
+    il = "bit-interleaved" if interleaved else "no interleaving"
+    lab = f"{plot_h:g} h" if plot_h >= 2 else f"{plot_h * 60:g} min"
+    write_workbook(path, {"Rates": rates_df, "ECC_success": df, sumname: summ, "Check_f0": chk}, notes,
+                   title=f"ECC success, planar vs 3D DRAM, LEO and GEO: 64-bit words, scrub every {lab}, {il}")
+    plot(df, os.path.join(out, "figures", f"orbit_ecc_success{tag}.png"), scrub_h=plot_h, interleaved=interleaved)
     pd.set_option("display.width", 250)
     print(chk.to_string())
     print(s[["memory", "orbit", "ECC", "same-word 2-bit fraction f", "events per scrub interval E",
