@@ -114,11 +114,109 @@ def main():
                    title="ECC success from orbital MBU rates, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval 60 min, "
                          "64-bit words, no interleaving")
     plot(df, os.path.join(RES, "ecc_success_from_mbu_rates_scrub60min_nointerleave.png"))
+    for orbit in ("LEO", "GEO"):
+        plot_orbit(df, orbit, os.path.join(RES, f"ecc_success_from_mbu_rates_{orbit}_scrub60min_nointerleave.png"))
+    add_chart_data(df, out)
     print("wrote", out)
     pd.set_option("display.width", 250)
     print(df[df.memory.isin(["Planar DDR4 (Micron)", "3D DRAM k = 1 (default)"])][
         ["memory", "orbit", "MBU input", "ECC", "direct MBU events/bit/day (input)",
          "ECC success: corrected words/day", "uncorrectable words/day"]].to_string())
+
+
+SHORT = {"Planar DDR4 (Micron)": "Planar DDR4", "3D DRAM k = 0.6": "3D DRAM k=0.6", "3D DRAM k = 1 (default)": "3D DRAM k=1",
+         "3D DRAM k = 1.8": "3D DRAM k=1.8", "3D DRAM k = 14 (4 fF)": "3D DRAM k=14"}
+CASE_ORDER = ["No direct MBU (accumulation only)", "Direct MBU: 10% of events 2-bit",
+              "Direct MBU: 3D 4-bit bursts, word across layers"]
+METRICS = [("simple", "ECC success: corrected words/day", "ECC success (corrected words/day), (72,64) SEC-DED"),
+           ("advanced", "ECC success: corrected words/day", "ECC success (corrected words/day), (79,64) DEC-TED"),
+           ("simple", "uncorrectable words/day", "Uncorrectable words/day, (72,64) SEC-DED"),
+           ("advanced", "uncorrectable words/day", "Uncorrectable words/day, (79,64) DEC-TED")]
+
+
+def chart_block(df, orbit, ecc, ycol):
+    o = df[(df.orbit == orbit) & (df.ECC == ecc)]
+    t = o.pivot_table(index="memory", columns="MBU input", values=ycol, sort=False)
+    return t.reindex(index=list(MEMORIES), columns=CASE_ORDER).rename(index=SHORT)
+
+
+def add_chart_data(df, path):
+    """Chart_data sheet: one small table per chart (rows = memory = x axis, columns = series)."""
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = load_workbook(path)
+    ws = wb.create_sheet("Chart_data", 0)
+    ws["A1"] = "Chart data for manual graphs: one table per chart. Rows = x axis (memory), columns = series (MBU input). " \
+               "32 GB, 64-bit words, 60 min scrub, no interleaving. Blank = not applicable (planar has no 3D bursts)."
+    ws["A1"].font = Font(bold=True)
+    ws["A2"] = "Uncorrectable charts: use a log y axis. Corrected charts: linear."
+    r = 4
+    n = 0
+    for orbit in ("LEO", "GEO"):
+        for ecc, ycol, title in METRICS:
+            n += 1
+            t = chart_block(df, orbit, ecc, ycol)
+            ws.cell(r, 1, f"Chart {n}: {orbit}, {title}").font = Font(bold=True, color="FFFFFF")
+            for c in range(1, 5):
+                ws.cell(r, c).fill = PatternFill("solid", fgColor="2370CD")
+            r += 1
+            ws.cell(r, 1, "memory").font = Font(bold=True)
+            for j, c in enumerate(CASE_ORDER):
+                ws.cell(r, 2 + j, c).font = Font(bold=True)
+            r += 1
+            for mem, vals in t.iterrows():
+                ws.cell(r, 1, mem)
+                for j, v in enumerate(vals):
+                    if v == v:
+                        ws.cell(r, 2 + j, float(v)).number_format = "0.000E+00"
+                r += 1
+            r += 1
+    ws.column_dimensions["A"].width = 22
+    for col in "BCD":
+        ws.column_dimensions[col].width = 34
+    wb.save(path)
+
+
+def plot_orbit(df, orbit, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    colors = ["#257de0", "#f47230", "#00b894"]
+    fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.6))
+    x = np.arange(len(MEMORIES))
+    wd = 0.27
+    for ax, (ecc, ycol, title) in zip(axes.flat, METRICS):
+        t = chart_block(df, orbit, ecc, ycol)
+        logy = ycol.startswith("uncorrectable")
+        allv = []
+        for j, case in enumerate(CASE_ORDER):
+            v = t[case].values
+            bars = ax.bar(x + (j - 1) * wd, v, wd * 0.92, color=colors[j], label=case)
+            allv += [vv for vv in v if vv == vv and vv > 0]
+            for b_, vv in zip(bars, v):
+                if vv == vv:
+                    ax.text(b_.get_x() + b_.get_width() / 2, vv * (1.15 if logy else 1) if vv > 0 else 0,
+                            f"{vv:.1g}" if logy else f"{vv:.2g}", ha="center", va="bottom", fontsize=6.5, rotation=90 if logy else 0)
+        if logy:
+            ax.set_yscale("log")
+            ax.set_ylim(min(allv) / 30, max(allv) * 3e3)
+            ax.grid(axis="y", color="#e5e5e5", linewidth=0.6)
+            ax.set_axisbelow(True)
+        else:
+            ax.set_ylim(0, max(allv) * 1.2)
+        ax.set_title(f"{orbit}: {title}", fontsize=10)
+        ax.set_xticks(x, [m.replace("3D DRAM ", "3D DRAM\n") for m in t.index], fontsize=8)
+        for s_ in ("top", "right"):
+            ax.spines[s_].set_visible(False)
+    h, l = axes[0, 0].get_legend_handles_labels()
+    fig.legend(h, l, loc="upper center", ncol=3, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.955))
+    fig.suptitle(f"{orbit}: ECC success vs planar and 3D DRAM from orbital MBU rates "
+                 "(32 GB, 64-bit words, 60 min scrub, no interleaving)", fontsize=11)
+    fig.text(0.5, 0.006, "Planar has no 3D-burst case. 3D 4-bit bursts with the word spread across layers: no word is "
+             "correctable (corrected = 0). Data: Chart_data sheet.", ha="center", fontsize=7.5)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.93))
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
 
 
 def plot(df, path):
