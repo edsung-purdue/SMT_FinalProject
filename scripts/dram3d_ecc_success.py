@@ -149,9 +149,10 @@ def check_against_nfm_poisson(rates):
     return pd.DataFrame(out)
 
 
-SHOW = [("independent upsets", "Independent upsets", "#257de0"),
-        ("angle MBU, f = 0.1", "Angle MBU, 10% of events 2-bit in one word", "#f47230"),
-        ("vertical burst M = 4, words across layers (worst case)", "Vertical burst M = 4, word spread over layers (worst case)", "#00b894")]
+HEADLINE = "vertical burst M = 4, words across layers (worst case)"
+SHOW = [(HEADLINE, "Headline: 4-bit vertical bursts, word spread across layers (3D)", "#00b894"),
+        ("independent upsets", "Independent upsets (planar baseline)", "#257de0"),
+        ("angle MBU, f = 0.1", "Angle MBU, 10% of events 2-bit in one word", "#f47230")]
 
 
 def plot(df, path, scrub_h):
@@ -166,13 +167,23 @@ def plot(df, path, scrub_h):
     for row, orbit in enumerate(("LEO", "GEO")):
         o = d[d.orbit == orbit]
         ax = axes[row, 0]
-        v = [float(o[(o.memory == m) & (o.ECC == "simple") & (o["error scenario"] == "independent upsets")]
-                   ["ECC success: corrected words/day"].iloc[0]) for m in mems]
-        bars = ax.bar(x, v, 0.6, color="#257de0")
-        for b_, vv in zip(bars, v):
-            ax.text(b_.get_x() + b_.get_width() / 2, vv, f"{vv:.2g}", ha="center", va="bottom", fontsize=8)
-        ax.set_ylim(0, max(v) * 1.18)
-        ax.set_title(f"{orbit}: ECC success (corrected words/day)", fontsize=10)
+        wd = 0.38
+        allc = []
+        for j, (scen, lab, c) in enumerate(SHOW[:2]):
+            v = []
+            for m in mems:
+                sc = scen if not m.startswith("Planar") else "independent upsets"
+                q = o[(o.memory == m) & (o.ECC == "simple") & (o["error scenario"] == sc)]
+                v.append(float(q["ECC success: corrected words/day"].iloc[0]))
+            if j == 0:
+                v[0] = np.nan                      # planar has no vertical bursts
+            bars = ax.bar(x + (j - 0.5) * wd, v, wd * 0.92, color=c)
+            for b_, vv in zip(bars, v):
+                if vv == vv:
+                    ax.text(b_.get_x() + b_.get_width() / 2, vv, f"{vv:.2g}", ha="center", va="bottom", fontsize=7.5)
+            allc += [vv for vv in v if vv == vv]
+        ax.set_ylim(0, max(allc) * 1.18)
+        ax.set_title(f"{orbit}: ECC success, SEC-DED (corrected words/day)", fontsize=10)
         ax.set_xticks(x, ticks, fontsize=8)
         for col, ecc in ((1, "simple"), (2, "advanced")):
             ax = axes[row, col]
@@ -183,7 +194,7 @@ def plot(df, path, scrub_h):
                 for m in mems:
                     q = o[(o.memory == m) & (o.ECC == ecc) & (o["error scenario"] == scen)]
                     vals.append(float(q["uncorrectable words/day"].iloc[0]) if len(q) else np.nan)
-                xs = x + (j - 1) * wd
+                xs = x + ([0, -1, 1][j]) * wd
                 ax.bar(xs, vals, wd * 0.92, color=c, label=lab)
                 allv += [vv for vv in vals if vv == vv and vv > 0]
             sefi = [float(o[(o.memory == m) & (o.ECC == ecc)]["SEFI/day for the module (3D NAND proxy)"].iloc[0])
@@ -208,9 +219,9 @@ def plot(df, path, scrub_h):
     fig.suptitle(f"ECC success, planar DDR4 vs 3D DRAM: 32 GB in 64-bit words, scrub every {lab}, no interleaving",
                  fontsize=11)
     fig.text(0.5, 0.004, "Planar rate: orbit_upset_rates.xlsx (Micron DDR4, Petersen R = C x FOM). 3D DRAM: R_3D = k x R_planar "
-             "(dram3d_orbit_upset_rates.xlsx). Planar has no vertical-burst or SEFI entry. Vertical bursts with words kept "
-             "in one layer give the same result as independent upsets.", ha="center", fontsize=7.5)
-    fig.tight_layout(rect=(0, 0.025, 1, 0.93))
+             "(dram3d_orbit_upset_rates.xlsx).\nHeadline for 3D: every upset arrives as a 4-bit vertical burst and a word's bits are "
+             "spread across layers, so each burst lands in one word (green). Planar has no vertical-burst or SEFI entry.", ha="center", fontsize=7.5)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.93))
     fig.savefig(path, dpi=130)
     plt.close(fig)
 
@@ -223,6 +234,8 @@ NOTES = {
     "Summary_60min": "60 min scrub: corrected and uncorrectable words/day per memory, orbit, code and error scenario.",
     "SEFI": "SEFI/day for the 32 GB module (18 dies of 16 Gbit with ECC bits), 3D DRAM only, from the 3D NAND per-die "
             "SEFI rate. A SEFI is a functional interrupt (reset / power cycle), outside what SEC-DED or DEC-TED can fix.",
+    "Headline_3D": "Headline per Ed (Dec 11): 3D DRAM words spread across layers, so a vertical burst of M bits lands in one "
+                   "word. 60 min scrub. Planar row = independent upsets. M = 4 is the headline; M = 32 and 64 shown too.",
     "Check_f0": "Check: the independent-upset case reproduces paper 1's Poisson word-occupancy result (analytic.nfm_poisson).",
 }
 
@@ -249,9 +262,14 @@ def main():
                [["memory", "orbit", "dies (16 Gbit, data + check)", "SEFI/day for the module (3D NAND proxy)"]])
     sefi_df = sefi_df.assign(**{"SEFI/die/day": sefi_df["orbit"].map(sefi),
                                 "mean days between SEFIs (module)": 1 / sefi_df["SEFI/day for the module (3D NAND proxy)"]})
-    write_workbook(out, {"Rates": rates_df, "ECC_success": df, "Summary_60min": summ, "SEFI": sefi_df,
-                         "Check_f0": chk}, NOTES,
-                   title="ECC success, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval 60 min, 64-bit words, no interleaving")
+    hl = s[((s.type == "3D") & s["error scenario"].str.contains("across layers"))
+           | ((s.type == "planar") & (s["error scenario"] == "independent upsets"))]
+    hl = hl[["memory", "orbit", "ECC", "code", "error scenario", "burst multiplicity M", "upsets/bit/day R",
+             "ECC success: corrected words/day", "uncorrectable words/day", "mean days between uncorrectable words",
+             "SEFI/day for the module (3D NAND proxy)"]].sort_values(["orbit", "ECC", "burst multiplicity M", "memory"])
+    write_workbook(out, {"Headline_3D": hl, "Rates": rates_df, "ECC_success": df, "Summary_60min": summ, "SEFI": sefi_df,
+    "Check_f0": chk}, NOTES,
+                   title="ECC success, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval 60 min, 64-bit words, no interleaving, 3D words spread across layers")
     plot(df, os.path.join(RES, f"dram3d_ecc_success{tag}.png"), scrub_h=1)
     print("wrote", out)
     pd.set_option("display.width", 250)
