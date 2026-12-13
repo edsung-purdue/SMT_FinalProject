@@ -33,7 +33,9 @@ from dram3d_ecc_success import ADVANCED, LA, SIMPLE, T_OF, load_inputs   # noqa:
 from eccmc.report import write_workbook                                  # noqa: E402
 
 OUT = os.path.join(HERE, "..", "..", "results", "v2")
-SCRUB_H = 1.0
+SCRUB_H = float(os.environ.get("SCRUB_H", "1"))   # headline scrub interval in hours (env SCRUB_H, default 1 = 60 min)
+LBL = "60 min" if SCRUB_H == 1 else f"{SCRUB_H:g} h"
+TAG = "60min" if SCRUB_H == 1 else f"{SCRUB_H:g}h"
 SCRUB_SWEEP = [1, 24, 24 * 7, 24 * 30]
 K3D = [0.6, 1.0, 1.8, 14.0]
 K_EXACT = {0.6: 0.596491228070175, 1.0: 1.0, 1.8: 1.77358490566038, 14.0: 14.0625}   # dram3d workbook values
@@ -287,7 +289,7 @@ def plot_ecc(ecc_df, source, orbit, path):
     h, l = axes[1, 0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper center", ncol=3, fontsize=8, frameon=False, bbox_to_anchor=(0.5, 0.955))
     fig.suptitle(f"v2 ECC success, planar vs 3D DRAM, {orbit}, rates from {source} "
-                 "(32 GB, 64-bit words, 60 min scrub, no interleaving)", fontsize=10.5)
+                 f"(32 GB, 64-bit words, {LBL} scrub, no interleaving)", fontsize=10.5)
     fig.text(0.5, 0.006, "Direct MBU share 1-7% from SEAKR on-orbit data. 3D 4-bit bursts: word spread across layers, so "
              "no burst is correctable. SEFI: planar from Dirkes Table I, 3D from 3D NAND proxy.", ha="center", fontsize=7.5)
     fig.tight_layout(rect=(0, 0.03, 1, 0.9))
@@ -335,7 +337,12 @@ def main():
     val = dirkes_validation()
     print(val.to_string())
 
-    # ---- workbook 1: upset rates
+    if SCRUB_H == 1:      # rates do not depend on the scrub interval: written by the default run only
+        write_rates(rates, src, sefi3d)
+    write_ecc(ecc, val)
+
+
+def write_rates(rates, src, sefi3d):
     p1 = os.path.join(OUT, "v2_upset_rates_planar_vs_3d_LEO_GEO.xlsx")
     seu_tab = pd.DataFrame([{"device": f"Dirkes Device {d}", "SEE": see, **DIRKES[d][see]}
                             for d in ("A", "B") for see in ("SEU", "SEFI", "WK")])
@@ -372,32 +379,33 @@ def main():
     write_chart_data(p1, rate_blocks, "Chart data: v2 upset rates, planar vs 3D DRAM")
     plot_rates(rates, os.path.join(OUT, "v2_upset_rates_planar_vs_3d_LEO_GEO.png"))
 
-    # ---- workbook 2: ECC success
-    p2 = os.path.join(OUT, "v2_ecc_success_planar_vs_3d_scrub60min_nointerleave.xlsx")
+
+def write_ecc(ecc, val):
+    p2 = os.path.join(OUT, f"v2_ecc_success_planar_vs_3d_scrub{TAG}_nointerleave.xlsx")
     s60 = ecc[ecc["scrub interval (h)"] == SCRUB_H]
     summ = s60.pivot_table(index=["source", "memory", "orbit", "case"], columns="ECC",
                            values=["ECC success: corrected words/day", "uncorrectable words/day"], sort=False)
     summ.columns = [f"{e} | {v}" for v, e in summ.columns]
     summ = summ.reset_index()
-    write_workbook(p2, {"Summary_60min": summ, "ECC_success_all": ecc, "Validation_Dirkes": val},
-                   {"Summary_60min": "60 min scrub. Corrected (ECC success) and uncorrectable words/day for 32 GB, "
+    write_workbook(p2, {f"Summary_{TAG}": summ, "ECC_success_all": ecc, "Validation_Dirkes": val},
+                   {f"Summary_{TAG}": f"{LBL} scrub. Corrected (ECC success) and uncorrectable words/day for 32 GB, "
                                      "per source, memory, orbit and error case.",
                     "ECC_success_all": "Full table incl. scrub sweep 1 h / 24 h / 7 d / 30 d, input SBU and MBU rates, SEFI/day.",
                     "Validation_Dirkes": "Our per-word Poisson model vs Dirkes Tables II/III on his RS words and Device A protons."},
-                   title="v2 ECC success: planar DDR4 vs 3D DRAM, LEO and GEO, scrub interval 60 min, 64-bit words, no interleaving")
+                   title=f"v2 ECC success: planar DDR4 vs 3D DRAM, LEO and GEO, scrub interval {LBL}, 64-bit words, no interleaving")
     blocks = []
     for source in SRC_COLORS:
         for orbit in ("LEO", "GEO"):
             if source.startswith("Dirkes") and orbit == "GEO":
                 continue
             tag = source.replace(" (Petersen)", "").replace("Dirkes DDR4 Device ", "Dirkes").replace(" ", "_")
-            plot_ecc(ecc, source, orbit, os.path.join(OUT, f"v2_ecc_success_{tag}_{orbit}_scrub60min.png"))
+            plot_ecc(ecc, source, orbit, os.path.join(OUT, f"v2_ecc_success_{tag}_{orbit}_scrub{TAG}.png"))
             for ecc_, ycol, title, logy in METRICS:
                 t = chart_block(ecc, source, orbit, ecc_, ycol, logy)
                 t.index = [SHORT(i) for i in t.index]
                 t.index.name = "memory"
                 blocks.append((f"{orbit}, {source}: {title}", t))
-    write_chart_data(p2, blocks, "Chart data: v2 ECC success, planar vs 3D DRAM, 60 min scrub")
+    write_chart_data(p2, blocks, f"Chart data: v2 ECC success, planar vs 3D DRAM, {LBL} scrub")
     pd.set_option("display.width", 250)
     show = s60[(s60.k.isin([1.0])) & (s60.case.isin(["Independent upsets", "Direct MBU 7% (SEAKR)",
                                                      "3D 4-bit bursts, word across layers"]))]

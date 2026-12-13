@@ -19,7 +19,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 from proposal_assumptions_fixed_bits import MODELS, evaluate          # noqa: E402
-from v2_rates_and_ecc import planar_sources, write_chart_data         # noqa: E402
+from v2_rates_and_ecc import LBL, SCRUB_H, TAG, planar_sources, write_chart_data         # noqa: E402
 from eccmc.report import write_workbook                               # noqa: E402
 
 OUT = os.path.join(HERE, "..", "..", "results", "v2_proposal_models")
@@ -133,7 +133,7 @@ def plot_ecc(df, path):
                 ax.spines[s_].set_visible(False)
     h, l = axes[0, 0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper center", ncol=2, fontsize=9, frameon=False, bbox_to_anchor=(0.5, 0.95))
-    fig.suptitle("Proposal models: ECC success, Planar vs 3D models A-D (32 GB, 64-bit words, 60 min scrub)", fontsize=11)
+    fig.suptitle(f"Proposal models: ECC success, Planar vs 3D models A-D (32 GB, 64-bit words, {LBL} scrub)", fontsize=11)
     fig.text(0.5, 0.008, HYP, ha="center", fontsize=7.5)
     fig.tight_layout(rect=(0, 0.03, 1, 0.92))
     fig.savefig(path, dpi=130)
@@ -145,6 +145,12 @@ def main():
     df = evaluate()
     models = model_table()
     layers = layer_table()
+    if SCRUB_H == 1:      # rates do not depend on the scrub interval
+        write_rates(df, models, layers)
+    write_ecc(df, models)
+
+
+def write_rates(df, models, layers):
     rate_cols = ["SBU events/bit/day", "MBU events/bit/day", "raw bit upsets/bit/day"]
     rates = df[df.ECC == "(72,64) SEC-DED"][["model", "orbit", "layers", "weights", "MBU event fraction",
                                               "mean sensitivity"] + rate_cols].copy()
@@ -168,7 +174,9 @@ def main():
     write_chart_data(p1, blocks, "Chart data: proposal models upset rates. " + HYP)
     plot_rates(rates, os.path.join(OUT, "proposal_models_upset_rates.png"))
 
-    p2 = os.path.join(OUT, "proposal_models_ecc_success_scrub60min.xlsx")
+
+def write_ecc(df, models):
+    p2 = os.path.join(OUT, f"proposal_models_ecc_success_scrub{TAG}.xlsx")
     summ = df.pivot_table(index=["orbit", "model"], columns="ECC",
                           values=["corrected words/day", "uncorrectable words/day"], sort=False)
     summ.columns = [f"{e} | {v}" for v, e in summ.columns]
@@ -176,19 +184,19 @@ def main():
     summ["model"] = pd.Categorical(summ["model"], ORDER)
     summ = summ.sort_values(["orbit", "model"], ascending=[False, True])
     write_workbook(p2, {"Summary": summ, "ECC_all": df, "Models": models},
-                   {"Summary": "Corrected (ECC success) and uncorrectable words/day, 32 GB, 64-bit words, 60 min scrub, "
+                   {"Summary": f"Corrected (ECC success) and uncorrectable words/day, 32 GB, 64-bit words, {LBL} scrub, "
                                "no interleaving. " + HYP,
                     "ECC_all": "Full output of proposal_assumptions_fixed_bits.evaluate(), unchanged.",
                     "Models": "Model definitions. " + HYP},
-                   title="Proposal models Planar, A-D: ECC success, LEO and GEO, scrub interval 60 min (hypothetical layer weights and f)")
+                   title=f"Proposal models Planar, A-D: ECC success, LEO and GEO, scrub interval {LBL} (hypothetical layer weights and f)")
     blocks = []
     for orbit in ("LEO", "GEO"):
         for ycol, scale in (("corrected words/day", "linear"), ("uncorrectable words/day", "log")):
             t = df[df.orbit == orbit].pivot_table(index="model", columns="ECC", values=ycol).reindex(ORDER)
             t.index.name = "model"
             blocks.append((f"{orbit} {ycol} ({scale} y)", t))
-    write_chart_data(p2, blocks, "Chart data: proposal models ECC success, 60 min scrub. " + HYP)
-    plot_ecc(df, os.path.join(OUT, "proposal_models_ecc_success_scrub60min.png"))
+    write_chart_data(p2, blocks, f"Chart data: proposal models ECC success, {LBL} scrub. " + HYP)
+    plot_ecc(df, os.path.join(OUT, f"proposal_models_ecc_success_scrub{TAG}.png"))
     print(summ.to_string())
 
 

@@ -54,6 +54,9 @@ SCRUB_HOURS = [1, 24, 24 * 7, 24 * 30]
 F_MBU = [0.01, 0.06, 0.10]
 M_BURST = [4, 32, 64]
 BITS_PER_DIE = 16 * 2 ** 30          # 16 Gbit die (Multi_layer_events assumption)
+SCRUB_H = float(os.environ.get("SCRUB_H", "1"))   # headline scrub interval in hours (env SCRUB_H, default 1 = 60 min)
+LBL = "60 min" if SCRUB_H == 1 else f"{SCRUB_H:g} h"
+TAG = "60min" if SCRUB_H == 1 else f"{SCRUB_H:g}h"
 
 MEMORIES = {   # label: row in 3D_DRAM_rates (planar row cross-checked against orbit_upset_rates.xlsx)
     "Planar DDR4 (Micron)": "Planar Micron DDR4 (teammate), reference",
@@ -231,11 +234,11 @@ NOTES = {
              "(planar row checked against orbit_upset_rates.xlsx).",
     "ECC_success": "Full table: every memory x orbit x code x scrub interval x error scenario. 32 GB data, 64-bit words, "
                    "no interleaving. Per-bit rate is the same in every scenario; only how the upsets group into words changes.",
-    "Summary_60min": "60 min scrub: corrected and uncorrectable words/day per memory, orbit, code and error scenario.",
+    f"Summary_{TAG}": f"{LBL} scrub: corrected and uncorrectable words/day per memory, orbit, code and error scenario.",
     "SEFI": "SEFI/day for the 32 GB module (18 dies of 16 Gbit with ECC bits), 3D DRAM only, from the 3D NAND per-die "
             "SEFI rate. A SEFI is a functional interrupt (reset / power cycle), outside what SEC-DED or DEC-TED can fix.",
     "Headline_3D": "Headline per Ed (Dec 11): 3D DRAM words spread across layers, so a vertical burst of M bits lands in one "
-                   "word. 60 min scrub. Planar row = independent upsets. M = 4 is the headline; M = 32 and 64 shown too.",
+                   f"word. {LBL} scrub. Planar row = independent upsets. M = 4 is the headline; M = 32 and 64 shown too.",
     "Check_f0": "Check: the independent-upset case reproduces paper 1's Poisson word-occupancy result (analytic.nfm_poisson).",
 }
 
@@ -245,9 +248,9 @@ def main():
     df = build(rates, sefi)
     chk = check_against_nfm_poisson(rates)
     print(chk.to_string())
-    tag = "_scrub60min_nointerleave"
+    tag = f"_scrub{TAG}_nointerleave"
     out = os.path.join(RES, f"dram3d_ecc_success{tag}.xlsx")
-    s = df[df["scrub interval (h)"] == 1]
+    s = df[df["scrub interval (h)"] == SCRUB_H]
     summ = s.pivot_table(index=["orbit", "error scenario"], columns=["memory", "ECC"],
                          values="uncorrectable words/day", sort=False)
     summ.columns = [f"{m} | {e} | uncorrectable/day" for m, e in summ.columns]
@@ -257,7 +260,7 @@ def main():
     summ = summ.reset_index().merge(corr.reset_index(), on="orbit", how="left")
     rates_df = pd.DataFrame([{"memory": k, "k": v["k"], "R LEO (upsets/bit/day)": v["LEO"],
                               "R GEO (upsets/bit/day)": v["GEO"]} for k, v in rates.items()])
-    sefi_df = (df[(df.type == "3D") & (df["scrub interval (h)"] == 1) & (df.ECC == "simple")
+    sefi_df = (df[(df.type == "3D") & (df["scrub interval (h)"] == SCRUB_H) & (df.ECC == "simple")
                   & (df["error scenario"] == "independent upsets")]
                [["memory", "orbit", "dies (16 Gbit, data + check)", "SEFI/day for the module (3D NAND proxy)"]])
     sefi_df = sefi_df.assign(**{"SEFI/die/day": sefi_df["orbit"].map(sefi),
@@ -267,10 +270,10 @@ def main():
     hl = hl[["memory", "orbit", "ECC", "code", "error scenario", "burst multiplicity M", "upsets/bit/day R",
              "ECC success: corrected words/day", "uncorrectable words/day", "mean days between uncorrectable words",
              "SEFI/day for the module (3D NAND proxy)"]].sort_values(["orbit", "ECC", "burst multiplicity M", "memory"])
-    write_workbook(out, {"Headline_3D": hl, "Rates": rates_df, "ECC_success": df, "Summary_60min": summ, "SEFI": sefi_df,
+    write_workbook(out, {"Headline_3D": hl, "Rates": rates_df, "ECC_success": df, f"Summary_{TAG}": summ, "SEFI": sefi_df,
     "Check_f0": chk}, NOTES,
-                   title="ECC success, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval 60 min, 64-bit words, no interleaving, 3D words spread across layers")
-    plot(df, os.path.join(RES, f"dram3d_ecc_success{tag}.png"), scrub_h=1)
+                   title=f"ECC success, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval {LBL}, 64-bit words, no interleaving, 3D words spread across layers")
+    plot(df, os.path.join(RES, f"dram3d_ecc_success{tag}.png"), scrub_h=SCRUB_H)
     print("wrote", out)
     pd.set_option("display.width", 250)
     print(s[s.memory.isin(["Planar DDR4 (Micron)", "3D DRAM k = 1 (default)", "3D DRAM k = 14 (4 fF)"])]

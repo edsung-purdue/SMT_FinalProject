@@ -209,7 +209,7 @@ def main():
     else:
         hours = [args.scrub_min / 60.0]
         plot_h = hours[0]
-        tag = f"_scrub{args.scrub_min:g}min"
+        tag = f"_scrub{args.scrub_min / 60:g}h" if args.scrub_min >= 120 else f"_scrub{args.scrub_min:g}min"
     if not interleaved:
         tag += "_nointerleave"
     df = build(rates, hours, interleaved)

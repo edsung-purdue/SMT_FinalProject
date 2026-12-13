@@ -27,6 +27,9 @@ from eccmc.report import write_workbook                               # noqa: E4
 
 N = 72
 SCRUB_HOURS = [1, 24, 24 * 7, 24 * 30]
+SCRUB_H = float(os.environ.get("SCRUB_H", "1"))   # headline scrub interval in hours (env SCRUB_H, default 1 = 60 min)
+LBL = "60 min" if SCRUB_H == 1 else f"{SCRUB_H:g} h"
+TAG = "60min" if SCRUB_H == 1 else f"{SCRUB_H:g}h"
 CASES = [("accumulation only (independent upsets)", 0.0, 1, False),
          ("accumulation + 10% direct 2-bit MBU events", 0.10, 1, False),
          ("3D headline: 4-bit vertical bursts, word across layers", 0.0, 4, True)]
@@ -77,21 +80,21 @@ def main():
     summ.columns = [f"{o} | scrub {h:g} h | MBU/bit/day" for o, h in summ.columns]
     summ_hr = acc.pivot_table(index=["memory"], columns=["orbit", "scrub interval (h)"], values="MBU/bit/hr", sort=False)
     summ_hr.columns = [f"{o} | scrub {h:g} h | MBU/bit/hr" for o, h in summ_hr.columns]
-    s60 = df[df["scrub interval (h)"] == 1][["memory", "orbit", "case", "upsets/bit/day R", "MBU/bit/day", "MBU/bit/hr",
+    s60 = df[df["scrub interval (h)"] == SCRUB_H][["memory", "orbit", "case", "upsets/bit/day R", "MBU/bit/day", "MBU/bit/hr",
                                              "MBU words/day, 32 GB", "MBU / SBU ratio"]]
     notes = {
-        "Scrub_60min": "Headline: 60 min scrub, 72-bit codewords (64 data bits), no interleaving. MBU = word holding >= 2 "
+        f"Scrub_{TAG}": f"Headline: {LBL} scrub, 72-bit codewords (64 data bits), no interleaving. MBU = word holding >= 2 "
                        "upsets at scrub time. Rows per memory, orbit and case.",
         "MBU_per_bit_day": "Accumulation only (independent upsets): MBU/bit/day for each scrub interval. Grows ~linearly with T.",
         "MBU_per_bit_hr": "Same as MBU_per_bit_day divided by 24.",
         "All": "Full table: memory x orbit x scrub interval x case.",
         "Check_paper1": "Check: P(>=2) equals paper 1's analytic.nfm_poisson summed over k >= 2, divided by L_A.",
     }
-    out = os.path.join(RES, "accumulated_mbu_rates_scrub60min_nointerleave.xlsx")
-    write_workbook(out, {"Scrub_60min": s60, "MBU_per_bit_day": summ.reset_index(),
+    out = os.path.join(RES, f"accumulated_mbu_rates_scrub{TAG}_nointerleave.xlsx")
+    write_workbook(out, {f"Scrub_{TAG}": s60, "MBU_per_bit_day": summ.reset_index(),
                          "MBU_per_bit_hr": summ_hr.reset_index(), "All": df, "Check_paper1": chk}, notes,
                    title="Accumulated MBU rates (paper 1 accumulation model), planar DDR4 vs 3D DRAM, LEO/GEO, "
-                         "scrub interval 60 min, 72-bit words, no interleaving")
+                         f"scrub interval {LBL}, 72-bit words, no interleaving")
     print("wrote", out)
     pd.set_option("display.width", 250)
     print(s60.to_string())

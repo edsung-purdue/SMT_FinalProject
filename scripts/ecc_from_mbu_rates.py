@@ -25,13 +25,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from dram3d_ecc_success import ADVANCED, LA, MEMORIES, RES, SIMPLE, T_OF   # noqa: E402
 from eccmc.report import write_workbook                                    # noqa: E402
 
-MBU_XLSX = os.path.join(RES, "accumulated_mbu_rates_scrub60min_nointerleave.xlsx")
+SCRUB_H = float(os.environ.get("SCRUB_H", "1"))   # headline scrub interval in hours (env SCRUB_H, default 1 = 60 min)
+LBL = "60 min" if SCRUB_H == 1 else f"{SCRUB_H:g} h"
+TAG = "60min" if SCRUB_H == 1 else f"{SCRUB_H:g}h"
+MBU_XLSX = os.path.join(RES, f"accumulated_mbu_rates_scrub{TAG}_nointerleave.xlsx")
 CASES = {  # case in MBU workbook: (label, bits per MBU, singles remain?)
     "accumulation only (independent upsets)": ("No direct MBU (accumulation only)", None, True),
     "accumulation + 10% direct 2-bit MBU events": ("Direct MBU: 10% of events 2-bit", 2, True),
     "3D headline: 4-bit vertical bursts, word across layers": ("Direct MBU: 3D 4-bit bursts, word across layers", 4, False),
 }
-SCRUB_H = 1.0
 
 
 def load():
@@ -79,7 +81,7 @@ def main():
                          "mean days between uncorrectable words": days / unc if unc > 0 else np.inf})
     df = pd.DataFrame(rows)
     # cross-check vs dram3d_ecc_success (same physics, other input route)
-    ref = pd.read_excel(os.path.join(RES, "dram3d_ecc_success_scrub60min_nointerleave.xlsx"), sheet_name="ECC_success", header=2)
+    ref = pd.read_excel(os.path.join(RES, f"dram3d_ecc_success_scrub{TAG}_nointerleave.xlsx"), sheet_name="ECC_success", header=2)
     ref = ref[ref["scrub interval (h)"] == SCRUB_H]
     mapref = {"No direct MBU (accumulation only)": "independent upsets",
               "Direct MBU: 10% of events 2-bit": "angle MBU, f = 0.1",
@@ -97,25 +99,26 @@ def main():
                           values="ECC success: corrected words/day", sort=False)
     corr.columns = [f"{a} | {b} | corrected/day" for a, b in corr.columns]
     summ = summ.join(corr).reset_index()
-    out = os.path.join(RES, "ecc_success_from_mbu_rates_scrub60min_nointerleave.xlsx")
+    out = os.path.join(RES, f"ecc_success_from_mbu_rates_scrub{TAG}_nointerleave.xlsx")
+    acc_geo = float(src[(src.memory == "Planar DDR4 (Micron)") & (src.orbit == "GEO") & (src.case == "accumulation only (independent upsets)")]["MBU/bit/day"].iloc[0])
     notes = {
-        "Summary": "60 min scrub, 64-bit data words, no interleaving. Uncorrectable and corrected words/day for 32 GB, per "
+        "Summary": f"{LBL} scrub, 64-bit data words, no interleaving. Uncorrectable and corrected words/day for 32 GB, per "
                    "MBU input case. Planar has no 3D-burst case.",
         "ECC_success": "Full table with the SBU and direct-MBU input rates (events/bit/day and MBU/bit/hr).",
         "Check": "Same numbers via the earlier route (dram3d_ecc_success): ratio 1 means the MBU-rate input reproduces it.",
         "Why_not_accumulated": "Accumulated MBUs are an output of the Poisson word model. Feeding them in as input would count "
-                               "them twice; at 60 min they are ~1e-24 MBU/bit/day, so they would not change the totals anyway.",
+                               f"them twice; at {LBL} they are ~{acc_geo:.0e} MBU/bit/day, so they would not change the totals anyway.",
     }
     why = pd.DataFrame({"point": [
-        "Accumulated MBU/bit/day (planar GEO, 60 min) = 1.0e-24, from two independent hits in one word",
+        f"Accumulated MBU/bit/day (planar GEO, {LBL}) = {acc_geo:.1e}, from two independent hits in one word",
         "Direct MBU/bit/day (planar GEO, 10% 2-bit events) = 8.3e-14",
         "The ECC model already produces the accumulated MBUs from the SBU input; only direct MBUs are new inputs"]})
     write_workbook(out, {"Summary": summ, "ECC_success": df, "Check": chk, "Why_not_accumulated": why}, notes,
-                   title="ECC success from orbital MBU rates, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval 60 min, "
+                   title=f"ECC success from orbital MBU rates, planar DDR4 vs 3D DRAM (LEO, GEO), scrub interval {LBL}, "
                          "64-bit words, no interleaving")
-    plot(df, os.path.join(RES, "ecc_success_from_mbu_rates_scrub60min_nointerleave.png"))
+    plot(df, os.path.join(RES, f"ecc_success_from_mbu_rates_scrub{TAG}_nointerleave.png"))
     for orbit in ("LEO", "GEO"):
-        plot_orbit(df, orbit, os.path.join(RES, f"ecc_success_from_mbu_rates_{orbit}_scrub60min_nointerleave.png"))
+        plot_orbit(df, orbit, os.path.join(RES, f"ecc_success_from_mbu_rates_{orbit}_scrub{TAG}_nointerleave.png"))
     add_chart_data(df, out)
     print("wrote", out)
     pd.set_option("display.width", 250)
@@ -147,7 +150,7 @@ def add_chart_data(df, path):
     wb = load_workbook(path)
     ws = wb.create_sheet("Chart_data", 0)
     ws["A1"] = "Chart data for manual graphs: one table per chart. Rows = x axis (memory), columns = series (MBU input). " \
-               "32 GB, 64-bit words, 60 min scrub, no interleaving. Blank = not applicable (planar has no 3D bursts)."
+               f"32 GB, 64-bit words, {LBL} scrub, no interleaving. Blank = not applicable (planar has no 3D bursts)."
     ws["A1"].font = Font(bold=True)
     ws["A2"] = "Uncorrectable charts: use a log y axis. Corrected charts: linear."
     r = 4
@@ -211,7 +214,7 @@ def plot_orbit(df, orbit, path):
     h, l = axes[0, 0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper center", ncol=3, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.955))
     fig.suptitle(f"{orbit}: ECC success vs planar and 3D DRAM from orbital MBU rates "
-                 "(32 GB, 64-bit words, 60 min scrub, no interleaving)", fontsize=11)
+                 f"(32 GB, 64-bit words, {LBL} scrub, no interleaving)", fontsize=11)
     fig.text(0.5, 0.006, "Planar has no 3D-burst case. 3D 4-bit bursts with the word spread across layers: no word is "
              "correctable (corrected = 0). Data: Chart_data sheet.", ha="center", fontsize=7.5)
     fig.tight_layout(rect=(0, 0.03, 1, 0.93))
@@ -263,8 +266,8 @@ def plot(df, path):
             if row == 0 and col == 1:
                 h, l = ax.get_legend_handles_labels()
                 fig.legend(h, l, loc="upper center", ncol=3, fontsize=8, frameon=False, bbox_to_anchor=(0.5, 0.955))
-    fig.suptitle("ECC success from orbital MBU rates: 32 GB in 64-bit words, scrub every 60 min, no interleaving", fontsize=11)
-    fig.text(0.5, 0.006, "Inputs: accumulated_mbu_rates_scrub60min_nointerleave.xlsx. Direct MBU rate = 0.1 R (2-bit) or R/4 (3D 4-bit "
+    fig.suptitle(f"ECC success from orbital MBU rates: 32 GB in 64-bit words, scrub every {LBL}, no interleaving", fontsize=11)
+    fig.text(0.5, 0.006, f"Inputs: accumulated_mbu_rates_scrub{TAG}_nointerleave.xlsx. Direct MBU rate = 0.1 R (2-bit) or R/4 (3D 4-bit "
              "bursts). Accumulated MBUs come out of the word model and are not fed back in.", ha="center", fontsize=7.5)
     fig.tight_layout(rect=(0, 0.03, 1, 0.93))
     fig.savefig(path, dpi=130)
